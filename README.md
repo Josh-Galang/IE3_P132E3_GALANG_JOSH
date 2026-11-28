@@ -124,7 +124,8 @@ An **ASP.NET Core Web API** project that provides CRUD endpoints for managing st
 
 - **Working**: SQLite-backed CRUD for students is fully functional.
 - **In Progress**: Repository layer includes stubs for MySQL (`StudentMySqlRepo`) and MongoDB (`StudentMongoDbRepository`) — these are not yet implemented.
-- **Migrations**: An initial migration (`20261125103402_initial-create`) exists. Run `dotnet ef database update` to apply it.
+- **Database**: `elec.db` and all tables are created automatically on first run (`EnsureCreated()` in `Program.cs`) – no `dotnet ef` step is needed. Delete `elec.db` if you change the entity model.
+- **Students**: a student can only be created through `POST /api/enrollments`; `POST /api/students` answers 405 with an explanatory message.
 
 ## Design Decisions
 

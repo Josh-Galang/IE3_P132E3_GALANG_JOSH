@@ -1,64 +1,97 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using IE3_P1.Data;
 using Microsoft.Extensions.FileProviders;
-
+using IE3_P1.Data;
+using IE3_P1.Repositories;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
+// ---- Services ---------------------------------------------------------------------------
 builder.Services.AddDbContext<SqliteDbContext>(options =>
     options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection")));
 
-//builder.Services.AddScoped<IStudentRepository, StudentRepository>();
+builder.Services.AddScoped<IStudentsRepository, StudentsRepository>();
+builder.Services.AddScoped<ICoursesRepository, CoursesRepository>();
+builder.Services.AddScoped<ISubjectsRepository, SubjectsRepository>();
+builder.Services.AddScoped<IEnrollmentsRepository, EnrollmentsRepository>();
 
-// Allow hard-wired pages (http://localhost:8000) to call the API regardless of origin.
+// Allow the hard-wired pages (http://localhost:8000) to call the API regardless of origin.
 builder.Services.AddCors(options =>
     options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
 
-builder.Services.AddControllers();
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
+builder.Services.AddControllers()
+    .AddJsonOptions(options =>
+    {
+        // camelCase keys (id, name, courseId...) and Gender as "Male"/"Female"/"DoNotSpecify" strings.
+        options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+        options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+    })
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        // The hard-wired pages read `err.error`; return validation failures in that shape.
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var messages = context.ModelState
+                .Where(kv => kv.Value?.Errors.Count > 0)
+                .SelectMany(kv => kv.Value!.Errors.Select(e =>
+                    string.IsNullOrWhiteSpace(e.ErrorMessage) ? $"Invalid value for '{kv.Key}'." : e.ErrorMessage))
+                .ToList();
+
+            return new BadRequestObjectResult(new
+            {
+                error = messages.Count > 0 ? string.Join(" ", messages) : "The request is invalid.",
+                errors = context.ModelState.ToDictionary(
+                    kv => kv.Key,
+                    kv => kv.Value!.Errors.Select(e => e.ErrorMessage).ToArray())
+            });
+        };
+    });
+
 builder.Services.AddOpenApi();
 builder.Services.AddSwaggerGen();
 
-
-
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
+// ---- Database ---------------------------------------------------------------------------
+// Creates elec.db with all tables on first run (no `dotnet ef` step needed).
+// If you add migrations later, replace EnsureCreated() with Database.Migrate().
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<SqliteDbContext>();
+    db.Database.EnsureCreated();
+    DbSeeder.Seed(db);   // starter courses + subjects if the tables are empty
+}
+
+// ---- Pipeline ---------------------------------------------------------------------------
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
-    app.UseSwaggerUI();
     app.UseSwagger();
+    app.UseSwaggerUI();
 }
 
-// Serve hard-wired static pages. app.UseStaticFiles() BEFORE app.UseHttpsRedirection() / app.MapControllers().
-app.UseDefaultFiles();                                  // app/wwwroot -> index.* etc.
-app.UseStaticFiles();                                   // serves app/wwwroot if present
+// Serve the hard-wired pages from the repo-root wwwroot (instructions.html is the home page).
 var repoRootWwwroot = Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath, "..", "wwwroot"));
 if (Directory.Exists(repoRootWwwroot))
 {
-    // Default page (not MVC): serve repo-root wwwroot/instructions.html at "/".
+    var provider = new PhysicalFileProvider(repoRootWwwroot);
     app.UseDefaultFiles(new DefaultFilesOptions
     {
-        FileProvider = new PhysicalFileProvider(repoRootWwwroot),
+        FileProvider = provider,
         DefaultFileNames = new List<string> { "instructions.html", "index.html", "index.htm", "default.html", "default.htm" }
     });
-    app.UseStaticFiles(new StaticFileOptions
-    {
-        FileProvider = new PhysicalFileProvider(repoRootWwwroot)   // repo-root wwwroot (this project keeps pages there)
-    });
+    app.UseStaticFiles(new StaticFileOptions { FileProvider = provider });
 }
 
-app.UseHttpsRedirection();
+// NOTE: no UseHttpsRedirection(): the pages hardcode http://localhost:8000, so we must not redirect to https.
 
-app.UseCors();                                          // hard-wired localhost:8000 pages can call API
-
+app.UseCors();
 app.UseAuthorization();
-
 app.MapControllers();
 
-// Minimal API (not MVC): expose repository instruction markdown files for instructions.html.
+// Exposes the Instructions/*.md files for instructions.html.
 app.MapGet("/api/instructions", (IWebHostEnvironment env) =>
 {
     var instructionsDir = Path.GetFullPath(Path.Combine(env.ContentRootPath, "..", "Instructions"));
